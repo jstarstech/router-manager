@@ -830,6 +830,8 @@ function AppContent({
     try {
       const response = await fetchJSON("/api/dhcp-make-static", {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
       });
 
       if (response.status === "ok") {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -45,6 +46,10 @@ func newTestServer(t *testing.T, run func(args []string) (*routeros.Reply, error
 func doRequest(mux http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.RemoteAddr = "192.168.88.50:1234"
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		req.Header.Set("Content-Type", "application/json")
+	}
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 	return rr
@@ -117,7 +122,7 @@ func TestIPRuleRejectsForeignRule(t *testing.T) {
 func TestIPRuleUpdatesOwnRule(t *testing.T) {
 	mux, calls := newTestServer(t, func(args []string) (*routeros.Reply, error) {
 		if args[0] == "/routing/rule/print" {
-			return replyWith(map[string]string{".id": "*5", "src-address": "192.168.88.50/32"}), nil
+			return replyWith(map[string]string{".id": "*5", "src-address": "192.168.88.50/32", "action": "lookup"}), nil
 		}
 		return &routeros.Reply{}, nil
 	})
@@ -165,5 +170,108 @@ func TestPortMappingUpdatesStateAndCommentAtomically(t *testing.T) {
 	joined := strings.Join(sets[0], " ")
 	if !strings.Contains(joined, "=disabled=yes") || !strings.Contains(joined, "=comment=test") {
 		t.Fatalf("set call misses fields: %v", sets[0])
+	}
+}
+
+func TestMutationRequiresJSONContentType(t *testing.T) {
+	mux, calls := newTestServer(t, func(args []string) (*routeros.Reply, error) {
+		return &routeros.Reply{}, nil
+	})
+
+	tests := []struct {
+		name        string
+		method      string
+		path        string
+		body        string
+		contentType string
+	}{
+		{"make static without type", http.MethodPost, "/api/dhcp-make-static", "", ""},
+		{"port mapping with text/plain", http.MethodPost, "/api/port-mapping", `{"protocol":"tcp","externalPort":"8080","internalPort":"80"}`, "text/plain"},
+		{"delete without type", http.MethodDelete, "/api/port-mapping", `{".id":"*1"}`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body))
+			req.RemoteAddr = "192.168.88.50:1234"
+			if tt.contentType != "" {
+				req.Header.Set("Content-Type", tt.contentType)
+			}
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, req)
+			if rr.Code != http.StatusUnsupportedMediaType {
+				t.Fatalf("got %d, want 415; body: %s", rr.Code, rr.Body.String())
+			}
+		})
+	}
+	if len(*calls) != 0 {
+		t.Errorf("router should not be called for rejected requests, got %d calls", len(*calls))
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/ip-rule", strings.NewReader(`{}`))
+	req.RemoteAddr = "192.168.88.50:1234"
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	if rr.Code == http.StatusUnsupportedMediaType {
+		t.Fatal("application/json with charset was rejected")
+	}
+}
+
+func TestIPRuleGETSkipsDisabledAndNonLookupRules(t *testing.T) {
+	var calls [][]string
+	fr := fakeRouter{calls: &calls, run: func(args []string) (*routeros.Reply, error) {
+		return &routeros.Reply{}, nil
+	}}
+	var config Config
+	cache := NewCacheManager(NewRouterManager(Config{}, nil))
+	cache.RoutingRules = []map[string]string{
+		{".id": "*1", "src-address": "192.168.88.50/32", "action": "lookup", "disabled": "true", "table": "vpn_wg0"},
+		{".id": "*2", "src-address": "192.168.88.50/32", "action": "lookup-only-in-table", "table": "vpn_wg0"},
+		{".id": "*3", "src-address": "192.168.88.50/32", "action": "lookup", "disabled": "false", "table": "main"},
+	}
+	handler := newMux(config, fr, cache)
+
+	rr := doRequest(handler, http.MethodGet, "/api/ip-rule", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("got %d, want 200", rr.Code)
+	}
+	var resp struct {
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Data[".id"] != "*3" || resp.Data["table"] != "main" {
+		t.Fatalf("got rule %v, want active lookup rule *3/main", resp.Data)
+	}
+}
+
+func TestIPRulePOSTRejectsDisabledOrNonLookupRule(t *testing.T) {
+	tests := []struct {
+		name string
+		rule map[string]string
+	}{
+		{"disabled", map[string]string{".id": "*1", "src-address": "192.168.88.50/32", "action": "lookup", "disabled": "true"}},
+		{"non-lookup", map[string]string{".id": "*2", "src-address": "192.168.88.50/32", "action": "lookup-only-in-table", "dst-address": "10.0.0.0/8"}},
+		{"with dst", map[string]string{".id": "*3", "src-address": "192.168.88.50/32", "action": "lookup", "dst-address": "10.0.0.0/8"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls [][]string
+			fr := fakeRouter{calls: &calls, run: func(args []string) (*routeros.Reply, error) {
+				return replyWith(tt.rule), nil
+			}}
+			handler := newMux(Config{}, fr, NewCacheManager(NewRouterManager(Config{}, nil)))
+
+			rr := doRequest(handler, http.MethodPost, "/api/ip-rule", `{".id":"*1","table":"main"}`)
+			if rr.Code != http.StatusForbidden {
+				t.Fatalf("got %d, want 403; body: %s", rr.Code, rr.Body.String())
+			}
+			for _, call := range calls {
+				if call[0] == "/routing/rule/set" {
+					t.Fatal("rule must not be updated")
+				}
+			}
+		})
 	}
 }

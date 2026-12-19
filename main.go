@@ -12,6 +12,7 @@ import (
 	"log"
 	"log/slog"
 	"maps"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -565,6 +566,22 @@ func withRateLimit(next http.Handler, limiter *rateLimiter, config Config) http.
 	})
 }
 
+func withJSONContentType(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+				if err != nil || mediaType != "application/json" {
+					writeJSONError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func isTrustedProxy(ip string, trustedProxies []netip.Prefix) bool {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil {
@@ -616,7 +633,17 @@ type routerRunner interface {
 	RunArgs(args []string) (*routeros.Reply, error)
 }
 
-func newMux(config Config, router routerRunner, cache *CacheManager) *http.ServeMux {
+func isClientLookupRule(rule map[string]string, userIP string) bool {
+	return rule["src-address"] == userIP+"/32" &&
+		rule["action"] == "lookup" &&
+		rule["dst-address"] == "" &&
+		rule["interface"] == "" &&
+		rule["routing-mark"] == "" &&
+		rule["chain"] == "" &&
+		rule["disabled"] != "true"
+}
+
+func newMux(config Config, router routerRunner, cache *CacheManager) http.Handler {
 	mux := http.NewServeMux()
 
 	// Serve embedded static files (React build)
@@ -679,7 +706,16 @@ func newMux(config Config, router routerRunner, cache *CacheManager) *http.Serve
 
 			// Verify ownership
 			checkRes, err := router.RunArgs([]string{"/routing/rule/print", "?.id=" + data[".id"]})
-			if err != nil || len(checkRes.Re) == 0 || checkRes.Re[0].Map["src-address"] != userIP+"/32" {
+			owned := false
+			if err == nil {
+				for _, re := range checkRes.Re {
+					if isClientLookupRule(re.Map, userIP) {
+						owned = true
+						break
+					}
+				}
+			}
+			if !owned {
 				writeJSONError(w, http.StatusForbidden, "rule not found or access denied")
 				return
 			}
@@ -701,13 +737,7 @@ func newMux(config Config, router routerRunner, cache *CacheManager) *http.Serve
 		var ipRule map[string]any
 
 		for _, v := range allRules {
-			if v["src-address"] == userIP+"/32" &&
-				v["action"] == "lookup" &&
-				v["dst-address"] == "" &&
-				v["interface"] == "" &&
-				v["routing-mark"] == "" &&
-				v["chain"] == "" {
-
+			if isClientLookupRule(v, userIP) {
 				ipRule = map[string]any{
 					".id":         v[".id"],
 					"src-address": v["src-address"],
@@ -989,7 +1019,7 @@ func newMux(config Config, router routerRunner, cache *CacheManager) *http.Serve
 	})
 
 	mux.HandleFunc("/api/health", handleHealth(config, cache))
-	return mux
+	return withJSONContentType(mux)
 }
 
 func main() {

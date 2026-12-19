@@ -1,11 +1,9 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  IPRuleTable,
-  PortMapping,
-  isHealthConnected,
-  makeIPStaticRequest,
-} from "./App.jsx";
+import { makeIPStaticRequest } from "./api.js";
+import { IPRuleTable } from "./components/IPRuleTable.jsx";
+import { PortMapping } from "./components/PortMapping.jsx";
+import { isHealthConnected } from "./utils.js";
 
 const RULE = { status: "ok", data: { ".id": "*1", table: "vpn_wg0" } };
 const TABLES = {
@@ -225,6 +223,7 @@ describe("PortMapping", () => {
       comment: "",
     });
   });
+
 });
 
 describe("makeIPStaticRequest", () => {

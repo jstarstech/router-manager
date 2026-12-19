@@ -134,6 +134,16 @@ For local development with the Go server and Vite dev server:
 make dev
 ```
 
+Run the backend and frontend tests:
+
+```bash
+make test
+```
+
+`make test` runs `go vet ./...`, `go test ./...`, and the frontend Vitest
+suite. Install frontend dependencies first with `make frontend` or
+`cd frontend && npm install`.
+
 ### Docker
 
 Build the image:

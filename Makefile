@@ -1,4 +1,4 @@
-.PHONY: all frontend build run dev clean
+.PHONY: all frontend build run dev test clean
 
 # Build everything: frontend then Go binary
 all: frontend build
@@ -23,6 +23,12 @@ dev:
 	@echo "---"
 	@echo "Running both with & ..."
 	go run . & cd frontend && npm run dev
+
+# Run backend and frontend checks
+test:
+	go vet ./...
+	go test ./...
+	cd frontend && npm test
 
 # Cross-compile for common targets
 build-linux:

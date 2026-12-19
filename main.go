@@ -214,6 +214,10 @@ func (c *CacheManager) updateHealth() {
 func (c *CacheManager) updateLeases() {
 	res, err := c.router.RunArgs([]string{"/ip/dhcp-server/lease/print"})
 	if err != nil {
+		log.Printf("Failed to update DHCP leases: %v", err)
+		c.mu.Lock()
+		c.Leases = nil
+		c.mu.Unlock()
 		return
 	}
 	var leases []map[string]string
@@ -230,6 +234,11 @@ func (c *CacheManager) updateRouting() {
 	resRules, err2 := c.router.RunArgs([]string{"/routing/rule/print"})
 
 	if err1 != nil || err2 != nil {
+		log.Printf("Failed to update routing data: %v, %v", err1, err2)
+		c.mu.Lock()
+		c.RoutingTables = nil
+		c.RoutingRules = nil
+		c.mu.Unlock()
 		return
 	}
 
@@ -252,6 +261,10 @@ func (c *CacheManager) updateRouting() {
 func (c *CacheManager) updateBridgeHosts() {
 	res, err := c.router.RunArgs([]string{"/interface/bridge/host/print"})
 	if err != nil {
+		log.Printf("Failed to update bridge hosts: %v", err)
+		c.mu.Lock()
+		c.BridgeHosts = nil
+		c.mu.Unlock()
 		return
 	}
 	hosts := make(map[string]string)

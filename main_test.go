@@ -486,3 +486,31 @@ func TestHandleHealthDisconnected(t *testing.T) {
 		t.Errorf("Expected connected false, got %v", response["connected"])
 	}
 }
+
+func TestCacheClearedOnPollError(t *testing.T) {
+	var routerConfig Config
+	routerConfig.Router.Host = "127.0.0.1"
+	routerConfig.Router.Port = 1
+
+	cache := &CacheManager{
+		router:        NewRouterManager(routerConfig, nil),
+		Leases:        []map[string]string{{"address": "192.168.88.50"}},
+		RoutingTables: []map[string]string{{"name": "main"}},
+		RoutingRules:  []map[string]string{{"table": "main"}},
+		BridgeHosts:   map[string]string{"aa:bb:cc:dd:ee:ff": "ether1"},
+	}
+
+	cache.updateLeases()
+	cache.updateRouting()
+	cache.updateBridgeHosts()
+
+	if len(cache.Leases) != 0 {
+		t.Errorf("expected stale leases to be cleared, got %v", cache.Leases)
+	}
+	if len(cache.RoutingTables) != 0 || len(cache.RoutingRules) != 0 {
+		t.Errorf("expected stale routing data to be cleared, got tables=%v rules=%v", cache.RoutingTables, cache.RoutingRules)
+	}
+	if len(cache.BridgeHosts) != 0 {
+		t.Errorf("expected stale bridge hosts to be cleared, got %v", cache.BridgeHosts)
+	}
+}

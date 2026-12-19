@@ -224,6 +224,30 @@ describe("PortMapping", () => {
     });
   });
 
+  it("refreshes mappings every 5 seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      let gets = 0;
+      mockFetch({
+        "GET /api/port-mapping": () => {
+          gets++;
+          return { status: "ok", data: [] };
+        },
+      });
+      render(<PortMapping isConnected={true} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(gets).toBe(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(gets).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("makeIPStaticRequest", () => {

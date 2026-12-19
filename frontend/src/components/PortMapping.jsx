@@ -31,7 +31,28 @@ export function PortMapping({ isConnected }) {
   };
 
   useEffect(() => {
-    if (isConnected) fetchMappings();
+    if (!isConnected) return;
+    let cancelled = false;
+    let timer;
+
+    async function refresh() {
+      if (cancelled) return;
+      try {
+        const data = await fetchJSON("/api/port-mapping");
+        if (cancelled) return;
+        setRes(data);
+      } catch (e) {
+        if (cancelled) return;
+        setRes({ status: "error", message: e.message });
+      }
+      timer = setTimeout(refresh, 5000);
+    }
+
+    refresh();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [isConnected]);
 
   const addMapping = async (e) => {

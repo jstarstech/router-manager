@@ -607,7 +607,7 @@ function PortMapping({ isConnected }) {
   );
 }
 
-function IPRuleTable({ isConnected }) {
+export function IPRuleTable({ isConnected }) {
   const [resRule, setRes] = useState(null);
   const [resTables, setTables] = useState(null);
   const [selectedTable, setSelectedTable] = useState("");
@@ -616,8 +616,10 @@ function IPRuleTable({ isConnected }) {
 
   useEffect(() => {
     let isCancelled = false;
+    let timer;
 
     async function poll() {
+      if (isCancelled) return;
       const [_resRule, _resTables] = await Promise.all([
         fetchJSONOrError("/api/ip-rule"),
         fetchJSONOrError("/api/ip-rule-tables"),
@@ -628,13 +630,14 @@ function IPRuleTable({ isConnected }) {
       setSelectedTable(_resRule.data?.table || "");
       setTables(_resTables);
 
-      setTimeout(poll, 5000);
+      timer = setTimeout(poll, 5000);
     }
 
     poll();
 
     return () => {
       isCancelled = true;
+      clearTimeout(timer);
     };
   }, []);
 
@@ -778,6 +781,10 @@ export default function App() {
   );
 }
 
+export function isHealthConnected(response) {
+  return response?.connected === true;
+}
+
 function AppContent({
   healthPromise,
   setHealthPromise,
@@ -788,7 +795,7 @@ function AppContent({
 }) {
   const healthResponse = use(healthPromise);
   const version = healthResponse?.version || "dev";
-  const isConnected = healthResponse?.connected === true;
+  const isConnected = isHealthConnected(healthResponse);
 
   useEffect(() => {
     let isCancelled = false;

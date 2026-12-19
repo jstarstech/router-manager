@@ -48,17 +48,21 @@ type Config struct {
 	trustedProxies []netip.Prefix
 }
 
+const maxConcurrentCommands = 4
+
 type RouterManager struct {
-	config  Config
-	client  *routeros.Client
-	handler slog.Handler
-	mu      sync.Mutex
+	config       Config
+	client       *routeros.Client
+	handler      slog.Handler
+	mu           sync.Mutex
+	commandSlots chan struct{}
 }
 
 func NewRouterManager(config Config, handler slog.Handler) *RouterManager {
 	return &RouterManager{
-		config:  config,
-		handler: handler,
+		config:       config,
+		handler:      handler,
+		commandSlots: make(chan struct{}, maxConcurrentCommands),
 	}
 }
 
@@ -98,14 +102,32 @@ func (m *RouterManager) getClient() (*routeros.Client, error) {
 	return m.client, nil
 }
 
+func (m *RouterManager) acquireCommandSlot(ctx context.Context) error {
+	select {
+	case m.commandSlots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("router busy: %w", ctx.Err())
+	}
+}
+
+func (m *RouterManager) releaseCommandSlot() {
+	<-m.commandSlots
+}
+
 func (m *RouterManager) RunArgs(args []string) (*routeros.Reply, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if err := m.acquireCommandSlot(ctx); err != nil {
+		return nil, err
+	}
+	defer m.releaseCommandSlot()
+
 	client, err := m.getClient()
 	if err != nil {
 		return nil, err
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 
 	res, err := client.RunArgsContext(ctx, args)
 	if err == nil {
@@ -415,6 +437,132 @@ func parseTrustedProxies(entries []string) ([]netip.Prefix, error) {
 		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
 	}
 	return prefixes, nil
+}
+
+const (
+	rateLimitReadBurst   = 20
+	rateLimitReadRefill  = 5.0
+	rateLimitWriteBurst  = 5
+	rateLimitWriteRefill = 0.5
+	rateLimitIdleTTL     = 10 * time.Minute
+	rateLimitSweepEvery  = time.Minute
+)
+
+type bucketConfig struct {
+	burst  float64
+	refill float64
+}
+
+type tokenBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+func (b *tokenBucket) take(cfg bucketConfig, now time.Time) bool {
+	if now.After(b.last) {
+		b.tokens += now.Sub(b.last).Seconds() * cfg.refill
+		if b.tokens > cfg.burst {
+			b.tokens = cfg.burst
+		}
+		b.last = now
+	}
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
+func (b *tokenBucket) retryAfter(cfg bucketConfig, now time.Time) time.Duration {
+	missing := 1 - b.tokens
+	if missing <= 0 {
+		return 0
+	}
+	d := time.Duration(missing / cfg.refill * float64(time.Second))
+	if d < time.Second {
+		d = time.Second
+	}
+	return d
+}
+
+type rateEntry struct {
+	read     tokenBucket
+	write    tokenBucket
+	lastSeen time.Time
+}
+
+type rateLimiter struct {
+	mu        sync.Mutex
+	entries   map[string]*rateEntry
+	read      bucketConfig
+	write     bucketConfig
+	now       func() time.Time
+	lastSweep time.Time
+}
+
+func newRateLimiter() *rateLimiter {
+	return &rateLimiter{
+		entries: make(map[string]*rateEntry),
+		read:    bucketConfig{burst: rateLimitReadBurst, refill: rateLimitReadRefill},
+		write:   bucketConfig{burst: rateLimitWriteBurst, refill: rateLimitWriteRefill},
+		now:     time.Now,
+	}
+}
+
+func (l *rateLimiter) allow(key string, write bool) (time.Duration, bool) {
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if now.Sub(l.lastSweep) >= rateLimitSweepEvery {
+		l.lastSweep = now
+		for k, entry := range l.entries {
+			if now.Sub(entry.lastSeen) > rateLimitIdleTTL {
+				delete(l.entries, k)
+			}
+		}
+	}
+
+	entry, ok := l.entries[key]
+	if !ok {
+		entry = &rateEntry{
+			read:  tokenBucket{tokens: l.read.burst, last: now},
+			write: tokenBucket{tokens: l.write.burst, last: now},
+		}
+		l.entries[key] = entry
+	}
+	entry.lastSeen = now
+
+	cfg := l.read
+	bucket := &entry.read
+	if write {
+		cfg = l.write
+		bucket = &entry.write
+	}
+	if bucket.take(cfg, now) {
+		return 0, true
+	}
+	return bucket.retryAfter(cfg, now), false
+}
+
+func withRateLimit(next http.Handler, limiter *rateLimiter, config Config) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			userIP := requestUserIP(r, config.trustedProxies)
+			isWrite := r.Method == http.MethodPost || r.Method == http.MethodPut ||
+				r.Method == http.MethodPatch || r.Method == http.MethodDelete
+			if retryAfter, ok := limiter.allow(userIP, isWrite); !ok {
+				seconds := int(retryAfter.Seconds())
+				if seconds < 1 {
+					seconds = 1
+				}
+				w.Header().Set("Retry-After", strconv.Itoa(seconds))
+				writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func isTrustedProxy(ip string, trustedProxies []netip.Prefix) bool {
@@ -935,7 +1083,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", config.Server.Host, config.Server.Port),
-		Handler:           http.MaxBytesHandler(mux, 1<<20),
+		Handler:           withRateLimit(http.MaxBytesHandler(mux, 1<<20), newRateLimiter(), config),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,

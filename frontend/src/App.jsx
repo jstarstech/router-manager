@@ -391,7 +391,7 @@ function PortMapping({ isConnected }) {
   if (isDisabled) return null;
 
   return (
-    <section className="fade-up" style={{ animationDelay: "100ms" }}>
+    <section className="fade-up" style={{ animationDelay: "200ms" }}>
       <DataCard title="Port Mapping">
         <div className="space-y-4">
           <form
@@ -665,7 +665,7 @@ function IPRuleTable({ isConnected }) {
 
   if (resRule?.status === "ok" && resRule?.data && resRule.data?.table) {
     return (
-      <section className="fade-up" style={{ animationDelay: "200ms" }}>
+      <section className="fade-up" style={{ animationDelay: "100ms" }}>
         <DataCard title="Traffic Routing">
           <div
             className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-opacity ${isConnected ? "opacity-100" : "opacity-50"}`}
@@ -905,8 +905,8 @@ function AppContent({
         </header>
 
         <section className="space-y-8" style={fadeUp(100)}>
-          <PortMapping isConnected={isConnected} />
           <IPRuleTable isConnected={isConnected} />
+          <PortMapping isConnected={isConnected} />
         </section>
 
         <footer

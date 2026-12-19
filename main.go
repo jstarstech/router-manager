@@ -23,28 +23,28 @@ import (
 	"time"
 
 	"github.com/go-routeros/routeros/v3"
-	"github.com/spf13/viper"
+	"go.yaml.in/yaml/v3"
 )
 
 type Config struct {
 	Server struct {
-		Port           int      `mapstructure:"port"`
-		Host           string   `mapstructure:"host"`
-		TrustedProxies []string `mapstructure:"trustedProxies"`
-	} `mapstructure:"server"`
+		Port           int      `yaml:"port"`
+		Host           string   `yaml:"host"`
+		TrustedProxies []string `yaml:"trustedProxies"`
+	} `yaml:"server"`
 	Router struct {
-		Host        string `mapstructure:"host"`
-		Port        int    `mapstructure:"port"`
-		Username    string `mapstructure:"username"`
-		Password    string `mapstructure:"password"`
-		UseTLS      bool   `mapstructure:"useTLS"`
-		InsecureTLS bool   `mapstructure:"insecureTLS"`
-		CAFile      string `mapstructure:"caFile"`
-		Debug       bool   `mapstructure:"debug"`
-	} `mapstructure:"router"`
+		Host        string `yaml:"host"`
+		Port        int    `yaml:"port"`
+		Username    string `yaml:"username"`
+		Password    string `yaml:"password"`
+		UseTLS      bool   `yaml:"useTLS"`
+		InsecureTLS bool   `yaml:"insecureTLS"`
+		CAFile      string `yaml:"caFile"`
+		Debug       bool   `yaml:"debug"`
+	} `yaml:"router"`
 	Features struct {
-		PortMapping bool `mapstructure:"portMapping"`
-	} `mapstructure:"features"`
+		PortMapping bool `yaml:"portMapping"`
+	} `yaml:"features"`
 
 	trustedProxies []netip.Prefix
 	dialTimeout    time.Duration
@@ -416,6 +416,35 @@ func writeJSONError(w http.ResponseWriter, status int, message string) {
 		"status":  "error",
 		"message": message,
 	})
+}
+
+func defaultConfig() Config {
+	var config Config
+	config.Server.Host = "0.0.0.0"
+	config.Server.Port = 8080
+	config.Router.Host = "192.168.88.1"
+	config.Router.Port = 8728
+	config.Router.Username = "admin"
+	config.Router.Password = ""
+	config.Router.UseTLS = false
+	config.Features.PortMapping = true
+	return config
+}
+
+func loadConfig(path string) (Config, error) {
+	config := defaultConfig()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			log.Println("No config file found, using defaults only")
+			return config, nil
+		}
+		return config, err
+	}
+	if err := yaml.Unmarshal(data, &config); err != nil {
+		return config, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return config, nil
 }
 
 func parseTrustedProxies(entries []string) ([]netip.Prefix, error) {
@@ -1039,31 +1068,9 @@ func newMux(config Config, router routerRunner, cache *CacheManager) http.Handle
 }
 
 func main() {
-	viper.SetConfigName("config")
-	viper.SetConfigType("yaml")
-	viper.AddConfigPath(".")
-
-	viper.SetDefault("server.host", "0.0.0.0")
-	viper.SetDefault("server.port", 8080)
-	viper.SetDefault("router.host", "192.168.88.1")
-	viper.SetDefault("router.port", 8728)
-	viper.SetDefault("router.username", "admin")
-	viper.SetDefault("router.password", "")
-	viper.SetDefault("router.useTLS", false)
-	viper.SetDefault("features.portMapping", true)
-
-	if err := viper.ReadInConfig(); err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); ok {
-			log.Println("No config file found, using defaults/env only")
-
-		} else {
-			log.Fatalf("Error reading config file: %s", err)
-		}
-	}
-
-	var config Config
-	if err := viper.Unmarshal(&config); err != nil {
-		log.Fatalf("Unable to decode into struct: %v", err)
+	config, err := loadConfig("config.yaml")
+	if err != nil {
+		log.Fatalf("Error reading config file: %s", err)
 	}
 	trustedProxies, err := parseTrustedProxies(config.Server.TrustedProxies)
 	if err != nil {

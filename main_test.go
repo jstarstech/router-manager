@@ -515,3 +515,58 @@ func TestCacheClearedOnPollError(t *testing.T) {
 		t.Errorf("expected stale bridge hosts to be cleared, got %v", cache.BridgeHosts)
 	}
 }
+
+func TestLoadConfig(t *testing.T) {
+	t.Run("missing file uses defaults", func(t *testing.T) {
+		config, err := loadConfig(filepath.Join(t.TempDir(), "config.yaml"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if config.Server.Host != "0.0.0.0" || config.Server.Port != 8080 {
+			t.Errorf("server defaults = %s:%d", config.Server.Host, config.Server.Port)
+		}
+		if config.Router.Host != "192.168.88.1" || config.Router.Port != 8728 {
+			t.Errorf("router defaults = %s:%d", config.Router.Host, config.Router.Port)
+		}
+		if config.Router.Username != "admin" || config.Router.UseTLS {
+			t.Errorf("router auth/tls defaults = %q useTLS=%v", config.Router.Username, config.Router.UseTLS)
+		}
+		if !config.Features.PortMapping {
+			t.Error("portMapping should default to true")
+		}
+	})
+
+	t.Run("file overrides only present fields", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		data := []byte("server:\n  port: 9000\nrouter:\n  host: 10.0.0.1\n  useTLS: true\nfeatures:\n  portMapping: false\n")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		config, err := loadConfig(path)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if config.Server.Host != "0.0.0.0" || config.Server.Port != 9000 {
+			t.Errorf("server = %s:%d, want 0.0.0.0:9000", config.Server.Host, config.Server.Port)
+		}
+		if config.Router.Host != "10.0.0.1" || config.Router.Port != 8728 || config.Router.Username != "admin" {
+			t.Errorf("router = %s:%d %q, want 10.0.0.1:8728 admin", config.Router.Host, config.Router.Port, config.Router.Username)
+		}
+		if !config.Router.UseTLS {
+			t.Error("useTLS should be true")
+		}
+		if config.Features.PortMapping {
+			t.Error("portMapping should be false")
+		}
+	})
+
+	t.Run("invalid yaml returns error", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte("server: [\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadConfig(path); err == nil {
+			t.Error("expected parse error")
+		}
+	})
+}

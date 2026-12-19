@@ -385,15 +385,12 @@ func TestDialTimesOutOnSilentRouter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	oldTimeout := dialTimeout
-	dialTimeout = 300 * time.Millisecond
-	defer func() { dialTimeout = oldTimeout }()
-
 	var config Config
 	config.Router.Host = "127.0.0.1"
 	config.Router.Port = port
 	config.Router.Username = "admin"
 	config.Router.Password = "x"
+	config.dialTimeout = 300 * time.Millisecond
 
 	start := time.Now()
 	if _, err := dial(config); err == nil {
@@ -422,15 +419,12 @@ func TestStartPollingDoesNotBlock(t *testing.T) {
 	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
 	port, _ := strconv.Atoi(portStr)
 
-	oldTimeout := dialTimeout
-	dialTimeout = 200 * time.Millisecond
-	defer func() { dialTimeout = oldTimeout }()
-
 	var config Config
 	config.Router.Host = "127.0.0.1"
 	config.Router.Port = port
 	config.Router.Username = "admin"
 	config.Router.Password = "x"
+	config.dialTimeout = 200 * time.Millisecond
 
 	router := NewRouterManager(config, slog.NewTextHandler(io.Discard, nil))
 	cache := NewCacheManager(router)

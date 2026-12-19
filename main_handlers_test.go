@@ -2,10 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-routeros/routeros/v3"
 	"github.com/go-routeros/routeros/v3/proto"
@@ -273,5 +276,97 @@ func TestIPRulePOSTRejectsDisabledOrNonLookupRule(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPortMappingRejectsWhenConflictCheckFails(t *testing.T) {
+	mux, calls := newTestServer(t, func(args []string) (*routeros.Reply, error) {
+		if args[0] == "/ip/firewall/nat/print" {
+			return nil, errors.New("router query failed")
+		}
+		return &routeros.Reply{}, nil
+	})
+
+	rr := doRequest(mux, http.MethodPost, "/api/port-mapping", `{"protocol":"tcp","externalPort":"8080","internalPort":"80"}`)
+	if rr.Code != http.StatusBadGateway {
+		t.Fatalf("got %d, want 502; body: %s", rr.Code, rr.Body.String())
+	}
+	for _, call := range *calls {
+		if call[0] == "/ip/firewall/nat/add" {
+			t.Fatal("rule must not be added when the conflict check fails")
+		}
+	}
+}
+
+func TestPortMappingSerializesConcurrentAdds(t *testing.T) {
+	var mu sync.Mutex
+	added := false
+	adds := 0
+	mux, _ := newTestServer(t, func(args []string) (*routeros.Reply, error) {
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		defer mu.Unlock()
+		switch args[0] {
+		case "/ip/firewall/nat/print":
+			if added {
+				return replyWith(map[string]string{"disabled": "false"}), nil
+			}
+			return &routeros.Reply{}, nil
+		case "/ip/firewall/nat/add":
+			adds++
+			added = true
+			return &routeros.Reply{}, nil
+		}
+		return &routeros.Reply{}, nil
+	})
+
+	const workers = 2
+	statuses := make(chan int, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rr := doRequest(mux, http.MethodPost, "/api/port-mapping", `{"protocol":"tcp","externalPort":"8080","internalPort":"80"}`)
+			statuses <- rr.Code
+		}()
+	}
+	wg.Wait()
+	close(statuses)
+
+	got := map[int]int{}
+	for code := range statuses {
+		got[code]++
+	}
+	if got[http.StatusOK] != 1 || got[http.StatusConflict] != 1 {
+		t.Fatalf("got statuses %v, want one 200 and one 409", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if adds != 1 {
+		t.Fatalf("adds = %d, want 1", adds)
+	}
+}
+
+func TestUnknownAPIPathReturnsJSON404(t *testing.T) {
+	mux, _ := newTestServer(t, func(args []string) (*routeros.Reply, error) {
+		return &routeros.Reply{}, nil
+	})
+
+	rr := doRequest(mux, http.MethodGet, "/api/ip-rul", "")
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("got %d, want 404; body: %s", rr.Code, rr.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("response is not JSON: %v; body: %s", err, rr.Body.String())
+	}
+	if body["status"] != "error" {
+		t.Errorf("status = %v, want error", body["status"])
+	}
+
+	health := doRequest(mux, http.MethodGet, "/api/health", "")
+	if health.Code != http.StatusOK {
+		t.Fatalf("health got %d, want 200", health.Code)
 	}
 }

@@ -47,6 +47,7 @@ type Config struct {
 	} `mapstructure:"features"`
 
 	trustedProxies []netip.Prefix
+	dialTimeout    time.Duration
 }
 
 const maxConcurrentCommands = 4
@@ -334,12 +335,13 @@ var Version = "dev-build"
 
 const defaultDialTimeout = 5 * time.Second
 
-// Overridden in tests to keep them fast.
-var dialTimeout = defaultDialTimeout
-
 func dial(config Config) (*routeros.Client, error) {
+	timeout := config.dialTimeout
+	if timeout <= 0 {
+		timeout = defaultDialTimeout
+	}
 	address := fmt.Sprintf("%s:%d", config.Router.Host, config.Router.Port)
-	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	var conn net.Conn
@@ -359,7 +361,7 @@ func dial(config Config) (*routeros.Client, error) {
 
 	// Login runs in sync mode, where the library ignores ctx on reads, so a
 	// silently hung router would block forever without a connection deadline.
-	if err := conn.SetDeadline(time.Now().Add(dialTimeout)); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("set dial deadline: %w", err)
 	}
@@ -645,6 +647,7 @@ func isClientLookupRule(rule map[string]string, userIP string) bool {
 
 func newMux(config Config, router routerRunner, cache *CacheManager) http.Handler {
 	mux := http.NewServeMux()
+	var portMappingMu sync.Mutex
 
 	// Serve embedded static files (React build)
 	distFS, err := fs.Sub(staticFiles, "frontend/dist")
@@ -915,6 +918,10 @@ func newMux(config Config, router routerRunner, cache *CacheManager) http.Handle
 				comment = fmt.Sprintf("pm-%s-%s-%s", userIP, proto, extPort)
 			}
 
+			// Serialize check+add so two requests cannot both pass the check.
+			portMappingMu.Lock()
+			defer portMappingMu.Unlock()
+
 			// Check if the external port is already in use for this protocol
 			checkRes, err := router.RunArgs([]string{
 				"/ip/firewall/nat/print",
@@ -922,12 +929,15 @@ func newMux(config Config, router routerRunner, cache *CacheManager) http.Handle
 				"?protocol=" + proto,
 				"?dst-port=" + extPort,
 			})
-			if err == nil {
-				for _, re := range checkRes.Re {
-					if re.Map["disabled"] != "true" {
-						writeJSONError(w, http.StatusConflict, fmt.Sprintf("Port %s/%s is already mapped by another rule", extPort, proto))
-						return
-					}
+			if err != nil {
+				log.Printf("Failed to check existing port mappings: %v", err)
+				writeJSONError(w, http.StatusBadGateway, "failed to check existing port mappings")
+				return
+			}
+			for _, re := range checkRes.Re {
+				if re.Map["disabled"] != "true" {
+					writeJSONError(w, http.StatusConflict, fmt.Sprintf("Port %s/%s is already mapped by another rule", extPort, proto))
+					return
 				}
 			}
 
@@ -1018,6 +1028,9 @@ func newMux(config Config, router routerRunner, cache *CacheManager) http.Handle
 		}
 	})
 
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSONError(w, http.StatusNotFound, "not found")
+	})
 	mux.HandleFunc("/api/health", handleHealth(config, cache))
 	return withJSONContentType(mux)
 }

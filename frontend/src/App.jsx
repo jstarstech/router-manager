@@ -663,7 +663,12 @@ function IPRuleTable({ isConnected }) {
     e.target.value = resRule?.data?.table || "";
   };
 
-  if (resRule?.status === "ok" && resRule?.data && resRule.data?.table) {
+  const currentTable = resRule?.data?.table;
+  const hasAlternativeTable = tables.some(
+    (table) => table.name !== currentTable,
+  );
+
+  if (resRule?.status === "ok" && currentTable && hasAlternativeTable) {
     return (
       <section className="fade-up" style={{ animationDelay: "100ms" }}>
         <DataCard title="Traffic Routing">

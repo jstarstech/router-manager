@@ -14,7 +14,7 @@ export default function App() {
   const [ipInfoPromise, setIpInfoPromise] = useState(() =>
     fetchJSONOrError("/api/ip-info"),
   );
-  const [isPending, startTransition] = useTransition();
+  const [, startTransition] = useTransition();
 
   return (
     <Suspense fallback={<LoadingFallback />}>
@@ -23,7 +23,6 @@ export default function App() {
         setHealthPromise={setHealthPromise}
         ipInfoPromise={ipInfoPromise}
         setIpInfoPromise={setIpInfoPromise}
-        isPending={isPending}
         startTransition={startTransition}
       />
     </Suspense>
@@ -35,7 +34,6 @@ function AppContent({
   setHealthPromise,
   ipInfoPromise,
   setIpInfoPromise,
-  isPending,
   startTransition,
 }) {
   const healthResponse = use(healthPromise);

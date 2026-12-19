@@ -44,6 +44,8 @@ type Config struct {
 	Features struct {
 		PortMapping bool `mapstructure:"portMapping"`
 	} `mapstructure:"features"`
+
+	trustedProxies []netip.Prefix
 }
 
 type RouterManager struct {
@@ -378,16 +380,45 @@ func writeJSONError(w http.ResponseWriter, status int, message string) {
 	})
 }
 
-func isTrustedProxy(ip string, trustedProxies []string) bool {
-	for _, proxy := range trustedProxies {
-		if ip == proxy {
+func parseTrustedProxies(entries []string) ([]netip.Prefix, error) {
+	prefixes := make([]netip.Prefix, 0, len(entries))
+	for _, entry := range entries {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(entry); err == nil {
+			if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+				prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+			}
+			prefixes = append(prefixes, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted proxy %q", entry)
+		}
+		addr = addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes, nil
+}
+
+func isTrustedProxy(ip string, trustedProxies []netip.Prefix) bool {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, prefix := range trustedProxies {
+		if prefix.Contains(addr) {
 			return true
 		}
 	}
 	return false
 }
 
-func requestUserIP(r *http.Request, trustedProxies []string) string {
+func requestUserIP(r *http.Request, trustedProxies []netip.Prefix) string {
 	remoteIP, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		remoteIP = r.RemoteAddr
@@ -406,14 +437,15 @@ func requestUserIP(r *http.Request, trustedProxies []string) string {
 	// is the real client. The leftmost value is client-supplied and spoofable.
 	ips := strings.Split(xff, ",")
 	for i := len(ips) - 1; i >= 0; i-- {
-		ip := strings.TrimSpace(ips[i])
-		if _, err := netip.ParseAddr(ip); err != nil {
+		addr, err := netip.ParseAddr(strings.TrimSpace(ips[i]))
+		if err != nil {
 			continue
 		}
-		if isTrustedProxy(ip, trustedProxies) {
+		addr = addr.Unmap()
+		if isTrustedProxy(addr.String(), trustedProxies) {
 			continue
 		}
-		return ip
+		return addr.String()
 	}
 
 	return remoteIP
@@ -468,7 +500,7 @@ func newMux(config Config, router routerRunner, cache *CacheManager) *http.Serve
 			return
 		}
 
-		userIP := requestUserIP(r, config.Server.TrustedProxies)
+		userIP := requestUserIP(r, config.trustedProxies)
 
 		if r.Method == http.MethodPost {
 			var data map[string]string
@@ -548,7 +580,7 @@ func newMux(config Config, router routerRunner, cache *CacheManager) *http.Serve
 			return
 		}
 
-		userIP := requestUserIP(r, config.Server.TrustedProxies)
+		userIP := requestUserIP(r, config.trustedProxies)
 
 		lease, bridgePort, ok := cache.GetIPInfo(userIP)
 		if !ok {
@@ -580,7 +612,7 @@ func newMux(config Config, router routerRunner, cache *CacheManager) *http.Serve
 			return
 		}
 
-		userIP := requestUserIP(r, config.Server.TrustedProxies)
+		userIP := requestUserIP(r, config.trustedProxies)
 
 		addr, err := netip.ParseAddr(userIP)
 		if err != nil {
@@ -636,7 +668,7 @@ func newMux(config Config, router routerRunner, cache *CacheManager) *http.Serve
 			return
 		}
 
-		userIP := requestUserIP(r, config.Server.TrustedProxies)
+		userIP := requestUserIP(r, config.trustedProxies)
 
 		switch r.Method {
 		case http.MethodGet:
@@ -826,6 +858,11 @@ func main() {
 	if err := viper.Unmarshal(&config); err != nil {
 		log.Fatalf("Unable to decode into struct: %v", err)
 	}
+	trustedProxies, err := parseTrustedProxies(config.Server.TrustedProxies)
+	if err != nil {
+		log.Fatalf("Invalid server.trustedProxies: %v", err)
+	}
+	config.trustedProxies = trustedProxies
 
 	logLevel := slog.LevelInfo
 	if config.Router.Debug {
@@ -904,7 +941,7 @@ func handleHealth(config Config, cache *CacheManager) http.HandlerFunc {
 			return
 		}
 
-		userIP := requestUserIP(r, config.Server.TrustedProxies)
+		userIP := requestUserIP(r, config.trustedProxies)
 
 		cache.mu.RLock()
 		info := make(map[string]string)

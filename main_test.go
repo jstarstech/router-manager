@@ -96,21 +96,66 @@ func TestRequestUserIP(t *testing.T) {
 			trustedProxies: []string{"127.0.0.1"},
 			expected:       "127.0.0.1",
 		},
+		{
+			name:           "CIDR trusted proxy",
+			remoteAddr:     "192.168.1.20:54321",
+			xForwardedFor:  "1.2.3.4, 10.0.0.5",
+			trustedProxies: []string{"192.168.1.0/24"},
+			expected:       "10.0.0.5",
+		},
+		{
+			name:           "IPv4-mapped remote address matches IPv4 proxy",
+			remoteAddr:     "[::ffff:127.0.0.1]:54321",
+			xForwardedFor:  "1.2.3.4, 192.168.99.50",
+			trustedProxies: []string{"127.0.0.1"},
+			expected:       "192.168.99.50",
+		},
+		{
+			name:           "IPv6 CIDR trusted proxy",
+			remoteAddr:     "[fd00::10]:54321",
+			xForwardedFor:  "2001:db8::5",
+			trustedProxies: []string{"fd00::/8"},
+			expected:       "2001:db8::5",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			prefixes, err := parseTrustedProxies(tt.trustedProxies)
+			if err != nil {
+				t.Fatalf("parseTrustedProxies() error: %v", err)
+			}
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			req.RemoteAddr = tt.remoteAddr
 			if tt.xForwardedFor != "" {
 				req.Header.Set("X-Forwarded-For", tt.xForwardedFor)
 			}
 
-			ip := requestUserIP(req, tt.trustedProxies)
+			ip := requestUserIP(req, prefixes)
 			if ip != tt.expected {
 				t.Errorf("requestUserIP() = %v, want %v", ip, tt.expected)
 			}
 		})
+	}
+}
+
+func TestParseTrustedProxies(t *testing.T) {
+	prefixes, err := parseTrustedProxies([]string{"127.0.0.1", "192.168.1.0/24", "fd00::/8", " 10.0.0.5/8 "})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{"127.0.0.1/32", "192.168.1.0/24", "fd00::/8", "10.0.0.0/8"}
+	if len(prefixes) != len(want) {
+		t.Fatalf("got %d prefixes, want %d", len(prefixes), len(want))
+	}
+	for i, p := range prefixes {
+		if p.String() != want[i] {
+			t.Errorf("prefix %d = %s, want %s", i, p, want[i])
+		}
+	}
+
+	if _, err := parseTrustedProxies([]string{"not-an-ip"}); err == nil {
+		t.Error("expected error for invalid trusted proxy entry")
 	}
 }
 

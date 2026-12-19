@@ -157,7 +157,7 @@ func isDeviceError(err error) bool {
 }
 
 type CacheManager struct {
-	router *RouterManager
+	router routerRunner
 	mu     sync.RWMutex
 
 	Connected     bool
@@ -168,7 +168,7 @@ type CacheManager struct {
 	BridgeHosts   map[string]string // MAC -> Interface
 }
 
-func NewCacheManager(router *RouterManager) *CacheManager {
+func NewCacheManager(router routerRunner) *CacheManager {
 	return &CacheManager{
 		router:      router,
 		Connected:   false,
@@ -602,6 +602,9 @@ func requestUserIP(r *http.Request, trustedProxies []netip.Prefix) string {
 	remoteIP, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		remoteIP = r.RemoteAddr
+	}
+	if addr, err := netip.ParseAddr(remoteIP); err == nil {
+		remoteIP = addr.Unmap().String()
 	}
 
 	if !isTrustedProxy(remoteIP, trustedProxies) {

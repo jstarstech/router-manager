@@ -1,6 +1,11 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { IPRuleTable, isHealthConnected } from "./App.jsx";
+import {
+  IPRuleTable,
+  PortMapping,
+  isHealthConnected,
+  makeIPStaticRequest,
+} from "./App.jsx";
 
 const RULE = { status: "ok", data: { ".id": "*1", table: "vpn_wg0" } };
 const TABLES = {
@@ -151,5 +156,92 @@ describe("IPRuleTable changeTable", () => {
 
     expect(alertSpy).toHaveBeenCalledWith("network down");
     expect(screen.getByRole("combobox").value).toBe("vpn_wg0");
+  });
+});
+
+describe("PortMapping", () => {
+  function portMappingRoutes(extra = {}) {
+    return {
+      "GET /api/port-mapping": () => ({ status: "ok", data: [] }),
+      ...extra,
+    };
+  }
+
+  it("blocks an invalid external port before posting", async () => {
+    const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const fetchMock = mockFetch(portMappingRoutes());
+    render(<PortMapping isConnected={true} />);
+    await flush();
+
+    fireEvent.change(screen.getByPlaceholderText("8080"), {
+      target: { value: "70000" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("80"), {
+      target: { value: "80" },
+    });
+    fireEvent.submit(
+      screen.getByRole("button", { name: "Add" }).closest("form"),
+    );
+    await flush();
+
+    expect(alertSpy).toHaveBeenCalledWith(
+      "External Port must be a valid number between 1 and 65535.",
+    );
+    const posts = fetchMock.mock.calls.filter(
+      ([, init]) => (init?.method || "GET") === "POST",
+    );
+    expect(posts).toHaveLength(0);
+  });
+
+  it("posts a valid mapping with a JSON content type", async () => {
+    const fetchMock = mockFetch(
+      portMappingRoutes({
+        "POST /api/port-mapping": () => ({ status: "ok" }),
+      }),
+    );
+    render(<PortMapping isConnected={true} />);
+    await flush();
+
+    fireEvent.change(screen.getByPlaceholderText("8080"), {
+      target: { value: "8080" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("80"), {
+      target: { value: "80" },
+    });
+    fireEvent.submit(
+      screen.getByRole("button", { name: "Add" }).closest("form"),
+    );
+    await flush();
+
+    const postCall = fetchMock.mock.calls.find(
+      ([, init]) => (init?.method || "GET") === "POST",
+    );
+    expect(postCall).toBeTruthy();
+    expect(postCall[1].headers["Content-Type"]).toBe("application/json");
+    expect(JSON.parse(postCall[1].body)).toEqual({
+      protocol: "tcp",
+      externalPort: "8080",
+      internalPort: "80",
+      comment: "",
+    });
+  });
+});
+
+describe("makeIPStaticRequest", () => {
+  it("sends a JSON POST with an empty object", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ status: "ok" }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await makeIPStaticRequest();
+
+    expect(result).toEqual({ status: "ok" });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/dhcp-make-static");
+    expect(init.method).toBe("POST");
+    expect(init.headers["Content-Type"]).toBe("application/json");
+    expect(init.body).toBe("{}");
   });
 });

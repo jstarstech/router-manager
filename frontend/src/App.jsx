@@ -279,7 +279,7 @@ function HealthStatusBar({
   );
 }
 
-function PortMapping({ isConnected }) {
+export function PortMapping({ isConnected }) {
   const [res, setRes] = useState(null);
   const [loading, setLoading] = useState(false);
   const [editingCommentId, setEditingCommentId] = useState(null);
@@ -781,6 +781,14 @@ export default function App() {
   );
 }
 
+export function makeIPStaticRequest() {
+  return fetchJSON("/api/dhcp-make-static", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+}
+
 export function isHealthConnected(response) {
   return response?.connected === true;
 }
@@ -799,12 +807,17 @@ function AppContent({
 
   useEffect(() => {
     let isCancelled = false;
+    let timer;
+    let timeout;
+    let controller;
 
     async function poll() {
       if (isCancelled) return;
 
+      controller = new AbortController();
+      timeout = setTimeout(() => controller.abort(), 5000);
       const nextPromise = fetchJSONOrError("/api/health", {
-        signal: AbortSignal.timeout(5000),
+        signal: controller.signal,
       });
 
       startTransition(() => {
@@ -812,9 +825,12 @@ function AppContent({
       });
 
       await nextPromise;
+      clearTimeout(timeout);
+      timeout = undefined;
+      controller = undefined;
 
       if (!isCancelled) {
-        setTimeout(poll, 5000);
+        timer = setTimeout(poll, 5000);
       }
     }
 
@@ -822,17 +838,16 @@ function AppContent({
 
     return () => {
       isCancelled = true;
+      clearTimeout(timer);
+      clearTimeout(timeout);
+      if (controller) controller.abort();
     };
   }, [setHealthPromise, startTransition]);
 
   const makeIPStatic = async () => {
     if (!isConnected) return;
     try {
-      const response = await fetchJSON("/api/dhcp-make-static", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
+      const response = await makeIPStaticRequest();
 
       if (response.status === "ok") {
         startTransition(() => {

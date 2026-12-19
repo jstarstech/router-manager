@@ -111,6 +111,13 @@ func TestRequestUserIP(t *testing.T) {
 			expected:       "192.168.99.50",
 		},
 		{
+			name:           "IPv4-mapped remote address is normalized without XFF",
+			remoteAddr:     "[::ffff:192.168.1.20]:54321",
+			xForwardedFor:  "",
+			trustedProxies: []string{},
+			expected:       "192.168.1.20",
+		},
+		{
 			name:           "IPv6 CIDR trusted proxy",
 			remoteAddr:     "[fd00::10]:54321",
 			xForwardedFor:  "2001:db8::5",

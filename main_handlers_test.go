@@ -370,3 +370,148 @@ func TestUnknownAPIPathReturnsJSON404(t *testing.T) {
 		t.Fatalf("health got %d, want 200", health.Code)
 	}
 }
+
+func TestDHCPMakeStaticRejectsStaticLease(t *testing.T) {
+	var calls [][]string
+	fr := fakeRouter{calls: &calls, run: func(args []string) (*routeros.Reply, error) {
+		return &routeros.Reply{}, nil
+	}}
+	cache := NewCacheManager(fr)
+	cache.Leases = []map[string]string{{".id": "*1", "address": "192.168.88.50", "dynamic": "false"}}
+	handler := newMux(Config{}, fr, cache)
+
+	rr := doRequest(handler, http.MethodPost, "/api/dhcp-make-static", "")
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("got %d, want 409; body: %s", rr.Code, rr.Body.String())
+	}
+	for _, call := range calls {
+		if call[0] == "/ip/dhcp-server/lease/make-static" {
+			t.Fatal("static lease must not be made static again")
+		}
+	}
+}
+
+func TestDHCPMakeStaticSuccess(t *testing.T) {
+	dynamic := "true"
+	var calls [][]string
+	fr := fakeRouter{calls: &calls, run: func(args []string) (*routeros.Reply, error) {
+		switch args[0] {
+		case "/ip/dhcp-server/lease/make-static":
+			dynamic = "false"
+			return &routeros.Reply{}, nil
+		case "/ip/dhcp-server/lease/print":
+			return replyWith(map[string]string{
+				".id":      "*1",
+				"address":  "192.168.88.50",
+				"dynamic":  dynamic,
+				"disabled": "false",
+			}), nil
+		}
+		return &routeros.Reply{}, nil
+	}}
+	cache := NewCacheManager(fr)
+	cache.Leases = []map[string]string{{".id": "*1", "address": "192.168.88.50", "dynamic": "true"}}
+	handler := newMux(Config{}, fr, cache)
+
+	rr := doRequest(handler, http.MethodPost, "/api/dhcp-make-static", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("got %d, want 200; body: %s", rr.Code, rr.Body.String())
+	}
+	madeStatic := false
+	for _, call := range calls {
+		if call[0] == "/ip/dhcp-server/lease/make-static" && call[1] == "=.id=*1" {
+			madeStatic = true
+		}
+	}
+	if !madeStatic {
+		t.Fatal("expected make-static command for lease *1")
+	}
+}
+
+func TestDHCPMakeStaticRouterError(t *testing.T) {
+	fr := fakeRouter{calls: &[][]string{}, run: func(args []string) (*routeros.Reply, error) {
+		return nil, errors.New("router rejected request")
+	}}
+	cache := NewCacheManager(fr)
+	cache.Leases = []map[string]string{{".id": "*1", "address": "192.168.88.50", "dynamic": "true"}}
+	handler := newMux(Config{}, fr, cache)
+
+	rr := doRequest(handler, http.MethodPost, "/api/dhcp-make-static", "")
+	if rr.Code != http.StatusBadGateway {
+		t.Fatalf("got %d, want 502; body: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestDHCPMakeStaticMissingLease(t *testing.T) {
+	fr := fakeRouter{calls: &[][]string{}, run: func(args []string) (*routeros.Reply, error) {
+		return &routeros.Reply{}, nil
+	}}
+	handler := newMux(Config{}, fr, NewCacheManager(fr))
+
+	rr := doRequest(handler, http.MethodPost, "/api/dhcp-make-static", "")
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("got %d, want 404; body: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestPortMappingDeleteRejectsForeignRule(t *testing.T) {
+	mux, calls := newTestServer(t, func(args []string) (*routeros.Reply, error) {
+		return replyWith(map[string]string{".id": "*1", "to-addresses": "10.0.0.1"}), nil
+	})
+
+	rr := doRequest(mux, http.MethodDelete, "/api/port-mapping", `{".id":"*1"}`)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("got %d, want 403; body: %s", rr.Code, rr.Body.String())
+	}
+	for _, call := range *calls {
+		if call[0] == "/ip/firewall/nat/remove" {
+			t.Fatal("foreign rule must not be removed")
+		}
+	}
+}
+
+func TestPortMappingDeleteOwnRule(t *testing.T) {
+	mux, calls := newTestServer(t, func(args []string) (*routeros.Reply, error) {
+		if args[0] == "/ip/firewall/nat/print" {
+			return replyWith(map[string]string{".id": "*1", "to-addresses": "192.168.88.50"}), nil
+		}
+		return &routeros.Reply{}, nil
+	})
+
+	rr := doRequest(mux, http.MethodDelete, "/api/port-mapping", `{".id":"*1"}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("got %d, want 200; body: %s", rr.Code, rr.Body.String())
+	}
+	removed := false
+	for _, call := range *calls {
+		if call[0] == "/ip/firewall/nat/remove" && call[1] == "=.id=*1" {
+			removed = true
+		}
+	}
+	if !removed {
+		t.Fatal("expected remove command for own rule *1")
+	}
+}
+
+func TestPortMappingEnableSetsDisabledNo(t *testing.T) {
+	mux, calls := newTestServer(t, func(args []string) (*routeros.Reply, error) {
+		if args[0] == "/ip/firewall/nat/print" {
+			return replyWith(map[string]string{".id": "*1", "to-addresses": "192.168.88.50"}), nil
+		}
+		return &routeros.Reply{}, nil
+	})
+
+	rr := doRequest(mux, http.MethodPut, "/api/port-mapping", `{".id":"*1","disabled":"false"}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("got %d, want 200; body: %s", rr.Code, rr.Body.String())
+	}
+	found := false
+	for _, call := range *calls {
+		if call[0] == "/ip/firewall/nat/set" && strings.Contains(strings.Join(call, " "), "=disabled=no") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("expected set with =disabled=no")
+	}
+}
